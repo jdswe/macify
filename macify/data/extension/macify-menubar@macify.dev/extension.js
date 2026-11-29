@@ -21,6 +21,7 @@ import {LiveActivities} from './liveActivities.js';
 import {BarLook} from './look.js';
 import {DisplaySwitcher} from './displaySwitcher.js';
 import {MacOsd} from './osd.js';
+import {ProductivityWidgets} from './productivityWidgets.js';
 import {ScreenshotPreview} from './screenshotPreview.js';
 import {StatusBar} from './statusBar.js';
 import {WindowGuard} from './windowGuard.js';
@@ -82,6 +83,7 @@ const PARTS = [
     ['menus', () => new AppMenus()],
     ['status', () => new StatusBar()],
     ['control', () => new ControlCenter()],
+    ['widgets', () => new ProductivityWidgets()],
     ['live', () => new LiveActivities()],
     ['osd', () => new MacOsd()],
     ['windows', () => new WindowGuard()],

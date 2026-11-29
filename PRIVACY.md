@@ -10,6 +10,7 @@ analytics, and its website uses no cookies.
 - The only network access is when you choose to update or install a component. Downloads are checked against the
   SHA-256 fingerprint published by the project before anything runs.
 - Macify does not collect, store on a server or share personal data, usage data or crash reports.
+- The optional task list in the calendar menu is stored in GNOME Shell's local settings on your computer. Macify does not sync or upload it.
 
 ## Website (jdswe.github.io/macify)
 

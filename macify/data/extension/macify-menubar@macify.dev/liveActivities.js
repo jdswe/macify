@@ -23,7 +23,7 @@ import {DictadoStatus} from './dictadoStatus.js';
 import {_} from './i18n.js';
 import {MediaPlayers} from './mediaPlayers.js';
 import {NowPlaying} from './nowPlaying.js';
-import {SystemVolume} from './systemVolume.js';
+import {AppVolume, SystemVolume} from './systemVolume.js';
 
 const EVENT_MS = 3500;          // lo que dura un aviso (carga, conexión)
 const QUIET_START_MS = 6000;    // al iniciar sesión no se avisa de lo que ya estaba así
@@ -83,11 +83,15 @@ export class LiveActivities {
         this._startedAt = GLib.get_monotonic_time();
         this._event = null;
         this._volume = new SystemVolume();
+        this._appVolume = new AppVolume();
         this._players = new MediaPlayers();
 
         this._button = new LiveButton();
         this._button.visible = false;
-        this._nowPlaying = new NowPlaying(this._button.menu, this._volume, player => this._players.select(player));
+        this._nowPlaying = new NowPlaying(this._button.menu, this._volume, this._appVolume, player => {
+            this._selected = player;
+            this._render();
+        });
         this._button.connect('scroll-event', (_a, event) => this._onScroll(event));
         Main.panel.addToStatusArea('macify-live', this._button, 0, 'center');
         // Si cambia lo que hay a los lados (otra app, más iconos), el título se reajusta.
@@ -98,28 +102,40 @@ export class LiveActivities {
         Main.screenShield?.connectObject?.('locked-changed', () => this._wakeBars(), this);
 
         this._players.connectObject('changed', () => this._render(), this);
+        this._appVolume.connectObject('changed', () => this._render(), this);
         this._button.menu.connectObject('open-state-changed', (_menu, open) => {
             if (open)
                 this._fillMenu();
+            else if (this._selected) {
+                this._selected = null;
+                this._render();
+            }
         }, this);
         this._dictado = new DictadoStatus();
         this._dictado.connectObject('changed', () => this._render(), 'level', () => this._showLevel(), this);
         this._watchPower();
         this._watchPowerNotices();
         this._watchNetwork();
+        this._render();
     }
 
     // ---------- la cápsula ----------
 
     _render() {
-        const player = this._players.active;
+        const players = this._players.visible;
+        const player = players[0];
+        const groups = this._appVolume.groups;
+        const audio = groups.find(group => group.active);
+        if (!players.includes(this._selected))
+            this._selected = null;
+        this._nowPlaying.show(this._selected ?? player ?? null, players, groups);
         const event = this._event;
         const voice = this._dictado;
         const dictating = !event && voice.dictation !== 'idle';
         const recording = !event && !dictating && voice.transcription === 'recording';
         const busy = dictating || recording;
-        this._button.setSensitive((Boolean(player) || busy) && !event);
-        if ((!player || busy) && this._button.menu.isOpen)
+        this._button.setSensitive((Boolean(player || audio) || busy) && !event);
+        if (((!player && !audio) || busy || event) && this._button.menu.isOpen)
             this._button.menu.close();
         this._button.clickAction = busy ? () => voice.stop() : null;
         this._voiceLook(dictating ? voice.dictation : recording ? 'rec' : null);
@@ -135,13 +151,13 @@ export class LiveActivities {
         } else if (recording) {
             this._show('media-record-symbolic', this._recText(), false);
         } else if (player) {
-            this._nowPlaying.show(player, this._players.visible);
             const text = [player.title, player.artist].filter(Boolean).join(' — ') || player.appName;
             this._show(player.art ?? 'audio-x-generic-symbolic', text, player.status === 'Playing');
             this._wakeBars();
-            this._lastPlaying = player;
+        } else if (audio) {
+            this._show(audio.icon, audio.name, true);
+            this._wakeBars();
         } else {
-            this._lastPlaying = null;
             this._hide();
         }
     }
@@ -154,7 +170,6 @@ export class LiveActivities {
         const box = this._button.menu.actor;
         box.remove_style_class_name(dark ? 'macify-np-light' : 'macify-np-dark');
         box.add_style_class_name(dark ? 'macify-np-dark' : 'macify-np-light');
-        this._nowPlaying.item.visible = Boolean(this._players.active);
     }
 
     _voiceLook(state) {
@@ -343,7 +358,7 @@ export class LiveActivities {
     // ---------- volumen con la rueda ----------
 
     _onScroll(event) {
-        if (!this._volume.available || !this._players.active)
+        if (!this._volume.available || this._event || this._dictado.busy)
             return Clutter.EVENT_PROPAGATE;
         const direction = event.get_scroll_direction();
         let delta = 0;
@@ -480,13 +495,14 @@ export class LiveActivities {
         Main.messageTray.disconnectObject(this);
         Main.messageTray.getSources().forEach(source => source.disconnectObject(this));
         this._button.menu.disconnectObject(this);
-        this._cards.destroy();
         this._dictado.disconnectObject(this);
         this._dictado.destroy();
         this._tickRec(false);
         this._players.disconnectObject(this);
         this._players.destroy();
         this._nowPlaying.destroy();
+        this._appVolume.disconnectObject(this);
+        this._appVolume.destroy();
         this._restBars();
         this._button.destroy();
     }

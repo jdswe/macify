@@ -1,6 +1,7 @@
 // Dock: correcciones al dock animado para que se comporte como el de macOS.
 
 import Cairo from 'gi://cairo';
+import Clutter from 'gi://Clutter';
 import GLib from 'gi://GLib';
 import Mtk from 'gi://Mtk';
 
@@ -41,15 +42,20 @@ function queueDockRedraw(dock) {
 }
 
 function revealFully(dock) {
-    const offscreen = () => Math.abs(dock.dash?.translationY ?? 0) > 0.5;
-    if (dock._macifyRevealId || !offscreen())
+    // El destino incluye el margen configurado entre los iconos y el borde.
+    const offscreen = () => {
+        const edge = dock._edge_distance ?? 0;
+        const offset = dock.animated ? Math.max(0, edge) : edge;
+        const target = ['bottom', 'right'].includes(dock._position) ? -offset : offset;
+        const current = dock.isVertical?.() ? dock.dash.translationX : dock.dash.translationY;
+        return Math.abs(current - target) > 0.5;
+    };
+    if (!dock.dash || dock._macifyRevealId || !offscreen())
         return;
     const started = GLib.get_monotonic_time();
     dock._macifyRevealId = GLib.timeout_add(GLib.PRIORITY_HIGH, 16, () => {
         const elapsed = (GLib.get_monotonic_time() - started) / 1000;
         if (dock._hidden || !dock.dash || !offscreen() || elapsed > REVEAL_MS) {
-            if (!dock._hidden && dock.dash && offscreen())
-                console.log(`Macify dock: reveal unfinished translation=${Math.round(dock.dash.translationY)}`);
             if (dock.dash)
                 queueDockRedraw(dock);      // un último cuadro con el dock ya en su sitio
             dock._macifyRevealId = 0;
@@ -207,10 +213,15 @@ function unwatchBounces(dock) {
     delete dock._macifyBounceUntil;
 }
 
+function idleSignature(dock) {
+    if (dock._dragging || dock._list?.visible || dock._preview > 0 || dock._fast_forward > 0 ||
+        dock._pauseBounce > 0 || dock._macifyRevealId || pointerOnDock(dock) || bouncing(dock))
+        return NaN;
+    return dockSignature(dock);
+}
+
 function endWhenSettled(dock) {
-    const busy = dock._dragging || dock._list?.visible || dock._preview > 0 || dock._fast_forward > 0 ||
-        dock._pauseBounce > 0 || dock._macifyRevealId || bouncing(dock) || pointerOnDock(dock);
-    const signature = busy ? NaN : dockSignature(dock);
+    const signature = idleSignature(dock);
     if (!(Math.abs(signature - dock._macifySignature) < 0.01)) {      // cambió algo (o NaN)
         dock._macifySignature = signature;
         dock._macifyStill = 0;
@@ -223,7 +234,8 @@ function endWhenSettled(dock) {
         dock._macifySettleId = 0;
         dock._macifyStill = 0;
         dock._macifySignature = NaN;
-        if (!dock._macifyDestroyed && dock.dash)
+        // Entre el último cuadro y este idle pudo empezar un rebote o entrar el puntero.
+        if (dock.dash && Math.abs(idleSignature(dock) - signature) < 0.01)
             dock._endAnimation?.();
         return GLib.SOURCE_REMOVE;
     });
@@ -237,6 +249,7 @@ function forgetSettle(dock) {
 
 export class FullscreenDock {
     constructor() {
+        this._patched = new Set();
         global.display.connectObject('in-fullscreen-changed', () => this._update(), this);
         Main.extensionManager.connectObject('extension-state-changed', () => this._update(), this);
         Main.layoutManager.connectObject('monitors-changed', () => {
@@ -292,10 +305,20 @@ export class FullscreenDock {
     }
 
     _update() {
+        if (this._disabled)
+            return;
         try {
             this._watchCreation();
-            for (const dock of this._docks())
-                this._patch(dock);
+            const docks = this._docks();
+            // Dash2Dock puede retirar el actor sin emitir destroy al reconstruir los monitores.
+            for (const dock of this._patched) {
+                if (!docks.includes(dock))
+                    this._detach(dock);
+            }
+            for (const dock of docks) {
+                if (!dock._macifyDestroyed)
+                    this._patch(dock);
+            }
         } catch (e) {
             console.warn(`Macify: fullscreen dock: ${e.message}`);
         }
@@ -311,17 +334,12 @@ export class FullscreenDock {
         extension._macifyCreateDock = extension.createDock;
         extension.createDock = function (...args) {
             const dock = this._macifyCreateDock(...args);
-            const patch = () => {
-                try {
-                    if (dock && !dock._macifyDestroyed)
-                        self._patch(dock);
-                } catch (e) {
-                    console.warn(`Macify: new dock: ${e.message}`);
-                }
+            // Espera a que el dock asigne el monitor a todos los actores.
+            self._patchId ??= GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                self._patchId = null;
+                self._update();
                 return GLib.SOURCE_REMOVE;
-            };
-            patch();
-            GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, patch);     // ya ubicado en su pantalla
+            });
             return dock;
         };
         this._watched = extension;
@@ -337,20 +355,56 @@ export class FullscreenDock {
             dock.animate = function (...args) {
                 if (!this.dash)
                     return undefined;
-                const result = this._macifyAnimate(...args);
+                this._macifyHoverFullscreen = this._monitor?.inFullscreen && this.extension?.autohide_dash &&
+                    pointerOnDock(this);
+                let result;
+                try {
+                    result = this._macifyAnimate(...args);
+                } finally {
+                    this._macifyHoverFullscreen = false;
+                }
                 if (this.dash)
                     endWhenSettled(this);
                 return result;
             };
         }
-        if (!dock._macifyWatched) {
-            // Si el dock se rehace (al cambiar su tamaño), suelta lo que tenía pedido.
-            dock._macifyWatched = true;
-            dock.connectObject('destroy', () => {
-                dock._macifyDestroyed = true;
-                releaseComposited(dock);
-                forgetSettle(dock);
-            }, this);
+        if (!this._patched.has(dock)) {
+            this._patched.add(dock);
+            if (typeof dock._beginAnimation === 'function') {
+                dock._macifyBeginAnimation = dock._beginAnimation;
+                dock._beginAnimation = function (...args) {
+                    // Una petición nueva de foco, movimiento o apertura invalida el cierre pendiente.
+                    if (this._macifySettleId) {
+                        forgetSettle(this);
+                        this._macifyStill = 0;
+                    }
+                    return this._macifyBeginAnimation(...args);
+                };
+            }
+            if (typeof dock.getMonitor === 'function') {
+                const original = dock.getMonitor;
+                dock._macifyGetMonitor = original;
+                dock.getMonitor = function (...args) {
+                    const monitor = original.apply(this, args);
+                    if (!this._macifyHoverFullscreen || !monitor?.inFullscreen)
+                        return monitor;
+                    // El animador omite la ampliación en pantalla completa. Sólo su consulta
+                    // recibe esta vista mientras el puntero esté sobre el dock revelado.
+                    if (Object.getPrototypeOf(this._macifyHoverMonitor ?? {}) !== monitor)
+                        this._macifyHoverMonitor = Object.create(monitor, {inFullscreen: {value: false}});
+                    return this._macifyHoverMonitor;
+                };
+            }
+            dock.connectObject(
+                'motion-event', () => {
+                    if (dock._monitor?.inFullscreen && dock.extension?.autohide_dash && !dock._hidden)
+                        dock._beginAnimation?.();
+                    return Clutter.EVENT_PROPAGATE;
+                },
+                'destroy', () => {
+                    dock._macifyDestroyed = true;
+                    this._detach(dock);
+                }, this);
         }
         // Con ocultación automática el dock se alcanza también en pantalla completa (como en
         // macOS); sin ella, GNOME lo esconde en pantalla completa para no tapar un video.
@@ -383,6 +437,8 @@ export class FullscreenDock {
             enableBadges(this.dock);
         };
         hider._checkOverlap = function () {
+            if (this.dock._list?.visible)
+                return false;
             if (this._shown && pointerOnDock(this.dock)) {
                 // El dock no vuelve a mirar hasta otro evento: aquí se vigila cuándo sale el
                 // puntero, para esconderlo enseguida y no dejarlo «esperando».
@@ -422,12 +478,56 @@ export class FullscreenDock {
         hider._debounceCheckHide?.();
     }
 
+    _detach(dock) {
+        this._patched.delete(dock);
+        this._preview.detach(dock);
+        releaseComposited(dock);
+        forgetSettle(dock);
+        unwatchBounces(dock);
+        dock.disconnectObject(this);
+        if (dock._macifyAnimate) {
+            dock.animate = dock._macifyAnimate;
+            delete dock._macifyAnimate;
+        }
+        if (dock._macifyBeginAnimation) {
+            dock._beginAnimation = dock._macifyBeginAnimation;
+            delete dock._macifyBeginAnimation;
+        }
+        if (dock._macifyGetMonitor) {
+            dock.getMonitor = dock._macifyGetMonitor;
+            delete dock._macifyGetMonitor;
+            delete dock._macifyHoverMonitor;
+        }
+        if (dock._macifyRevealId) {
+            GLib.source_remove(dock._macifyRevealId);
+            dock._macifyRevealId = 0;
+        }
+        const hider = dock.autohider;
+        if (hider?._macifyOriginal) {
+            if (hider._macifyHideId)
+                GLib.source_remove(hider._macifyHideId);
+            hider._macifyHideId = 0;
+            if (hider._macifyLeaveId)
+                GLib.source_remove(hider._macifyLeaveId);
+            hider._macifyLeaveId = null;
+            hider.show = hider._macifyOriginal.show;
+            hider.hide = hider._macifyOriginal.hide;
+            hider._checkOverlap = hider._macifyOriginal.checkOverlap;
+            delete hider._macifyOriginal;
+        }
+        const tracked = this._tracked(dock);
+        if (tracked)
+            tracked.trackFullscreen = true;
+    }
+
     destroy() {
-        this._preview.destroy();
+        this._disabled = true;
         if (this._startId)
             GLib.source_remove(this._startId);
         if (this._checkId)
             GLib.source_remove(this._checkId);
+        if (this._patchId)
+            GLib.source_remove(this._patchId);
         if (this._watched?._macifyCreateDock) {
             this._watched.createDock = this._watched._macifyCreateDock;
             delete this._watched._macifyCreateDock;
@@ -435,42 +535,10 @@ export class FullscreenDock {
         global.display.disconnectObject(this);
         Main.extensionManager.disconnectObject(this);
         Main.layoutManager.disconnectObject(this);
-        try {
-            for (const dock of this._docks()) {
-                releaseComposited(dock);
-                forgetSettle(dock);
-                unwatchBounces(dock);
-                dock.disconnectObject(this);
-                delete dock._macifyWatched;
-                if (dock._macifyAnimate) {
-                    dock.animate = dock._macifyAnimate;
-                    delete dock._macifyAnimate;
-                }
-                const hider = dock.autohider;
-                if (dock._macifyRevealId) {
-                    GLib.source_remove(dock._macifyRevealId);
-                    dock._macifyRevealId = 0;
-                }
-                if (hider?._macifyOriginal) {
-                    if (hider._macifyHideId)
-                        GLib.source_remove(hider._macifyHideId);
-                    hider._macifyHideId = 0;
-                    if (hider._macifyLeaveId)
-                        GLib.source_remove(hider._macifyLeaveId);
-                    hider._macifyLeaveId = null;
-                    hider.show = hider._macifyOriginal.show;
-                    hider.hide = hider._macifyOriginal.hide;
-                    hider._checkOverlap = hider._macifyOriginal.checkOverlap;
-                    delete hider._macifyOriginal;
-                }
-                const tracked = this._tracked(dock);
-                if (tracked)
-                    tracked.trackFullscreen = true;
-            }
-            Main.layoutManager._updateVisibility?.();
-        } catch (e) {
-            console.warn(`Macify: fullscreen dock: ${e.message}`);
-        }
+        for (const dock of this._patched)
+            this._detach(dock);
+        this._preview.destroy();
+        Main.layoutManager._updateVisibility?.();
     }
 }
 

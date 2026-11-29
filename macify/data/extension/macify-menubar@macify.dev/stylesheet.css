@@ -92,6 +92,8 @@
 .macify-np-box { spacing: 10px; }
 .macify-np-header { spacing: 12px; }
 .macify-np-sources { spacing: 6px; }
+.macify-np-source-list { max-height: 96px; }
+.macify-np-app-list { max-height: 144px; }
 .macify-np-source {
   border-radius: 999px;
   padding: 3px 10px;
@@ -212,6 +214,20 @@
 .datemenu-popover .weather-button,
 .datemenu-popover .events-button { border-radius: 18px !important; }
 .datemenu-popover .message-list .message { border-radius: 16px; }
+.datemenu-popover .macify-widget {
+  margin: 4px 0;
+  padding: 12px;
+  spacing: 6px;
+  border-radius: 16px;
+  background-color: rgba(128, 128, 128, 0.14);
+}
+.macify-widget-heading { spacing: 8px; font-weight: bold; }
+.macify-widget-line { spacing: 6px; }
+.macify-widget-clock { font-size: 1.4em; font-weight: bold; font-feature-settings: "tnum"; }
+.macify-widget-action, .macify-widget-task { padding: 4px 8px; border-radius: 8px; }
+.macify-widget-action { background-color: rgba(128, 128, 128, 0.2); }
+.macify-widget-task:hover, .macify-widget-action:hover { background-color: rgba(128, 128, 128, 0.32); }
+.macify-widget-task:focus, .macify-widget-action:focus { box-shadow: inset 0 0 0 2px -st-accent-color; }
 .datemenu-popover #calendarArea .calendar .calendar-month-header .calendar-month-label {
   color: #ff3b30 !important;
   font-weight: bold;

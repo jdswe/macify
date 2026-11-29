@@ -1,5 +1,12 @@
 # Macify release notes
 
+## 0.25.0
+
+- **Now Playing follows the active audio.** The island prefers the track playing in the focused app or browser tab. Its menu lists every active music or video source, plus a separate volume slider for each app. App volume settings persist across logins.
+- **Dock reliability and responsiveness.** Fixed stale animation stop requests that could leave the dock frozen, restored hover magnification over fullscreen apps, and moved recent-file scanning off GNOME Shell's main thread.
+- **File chooser readability.** GTK file chooser dialogs and popovers receive opaque, readable surfaces when browser or application styles provide transparent or missing colors.
+- **Productivity cards in the clock menu.** Add and complete a local task list and use a 25-minute focus timer. Tasks remain on this computer.
+
 ## 0.24.1
 
 - Fixed: the menu bar no longer shakes when more icons appear on the right (for example the screen-sharing and recording icons while you stream or record with OBS). The island's title kept hiding and coming back on every frame, so the icons on both sides jumped from side to side. Now the title just gets shorter, or hides and stays hidden, until there is room again.

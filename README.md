@@ -17,8 +17,8 @@
 - **Boot and login** — the progress bar tracks real startup (“Welcome”) and shutdown (“See you soon”); macOS-style login.
 - **Windows** — traffic-light buttons and macOS title bars, light or dark.
 - **Menu bar** — File, Edit, View, Window and Help menus that work in any app, laid out like Apple's guidelines. Battery (with Energy Mode), Bluetooth (only on computers that have it), Wi‑Fi and Sound (output and microphone; above 100 % when over‑amplification is on) each open their own menu; Control Center keeps only the rest: Airplane Mode, Do Not Disturb, brightness, Dark Style and Night Light.
-- **macOS touches** — volume, brightness and microphone appear as a glass card at the top right; screenshots slide in as a thumbnail (copied already — paste with Ctrl+V, or crop it) that leaves after two seconds; the calendar marks today in red; Alt+Tab and the display switcher (Super+P) are glass panels; the music bars move while something plays; hover a Dock icon to see the app's windows as thumbnails; right after a screenshot or download, hovering Files offers it to open or copy; windows never hide under the menu bar; Super+V opens a clipboard history (text and images with thumbnails, enlarged on hover, copy/delete per item, in memory only) and pastes your pick.
-- **Live Activities** — a bubble at the top for music, charging and connection changes. Click it for Now Playing: cover, progress, controls, volume and the choice of source.
+- **macOS touches** — volume, brightness and microphone appear as a glass card at the top right; screenshots slide in as a thumbnail (copied already — paste with Ctrl+V, or crop it) that leaves after two seconds; the calendar marks today in red and includes a local task list and 25-minute focus timer; Alt+Tab and the display switcher (Super+P) are glass panels; the music bars move while something plays; hover a Dock icon to see the app's windows as thumbnails; right after a screenshot or download, hovering Files offers it to open or copy; windows never hide under the menu bar; Super+V opens a clipboard history (text and images with thumbnails, enlarged on hover, copy/delete per item, in memory only) and pastes your pick.
+- **Live Activities** — a bubble at the top for music, charging and connection changes. It follows the music in the active app or browser tab. Click it for Now Playing with all active sources, controls and a persistent volume slider for each app.
 - **Dock** — floating glass, magnification, bounce, magic-lamp minimize and red notification badges.
 - **Apps view** — frosted-glass app grid without workspaces; GNOME's Ubuntu **Show Apps** icon stays inherited and unchanged.
 - **Icons** — macOS-shaped app icons use each app's own artwork where available, including dedicated logos for Visual Studio Code, Kiro and GitHub Desktop. GitHub Copilot's AppImage window is matched to its existing launcher so the dock shows its real logo; unmatched icons are left alone rather than replaced with a lookalike.
@@ -28,6 +28,7 @@
 - **Doctor** — finds outdated or broken pieces and fixes them.
 - **Software Update** — checks GitHub and installs new versions from inside the app. An update applies only what changed (new settings, a newer theme or extension) and cleans up old files — nothing is reinstalled.
 - **GTK apps** — traffic-light buttons where the toolkit naturally uses the system theme. Macify leaves Flatpak permissions unchanged; a Flatpak app uses the theme only if its runtime already exposes it. Other toolkits keep their own appearance.
+- **Readable file dialogs** — browser file choosers and GTK popovers get solid, readable colors when an app's theme leaves them transparent.
 - **Clean removal** — restore or uninstall everything in one click.
 
 <p align="center">

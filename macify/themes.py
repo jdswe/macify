@@ -179,13 +179,8 @@ _SAME_VARIABLE = re.compile(r"^[ \t]*--([a-z-]+): @([a-z_]+);\n", re.M)
 
 def _libadwaita_css() -> list[Path]:
     folder = Path.home() / ".config" / "gtk-4.0"
-    return [f for f in folder.glob("gtk-*.css") if f.is_file() and not f.is_symlink()]
-
-
-def _css_files() -> list[Path]:
-    files = _libadwaita_css()
-    files += list((Path.home() / ".themes").glob("WhiteSur-*/gtk-4.0/*.css"))
-    return [f for f in files if f.is_file() and not f.is_symlink()]
+    variants = [folder / "gtk-Light.css", folder / "gtk-Dark.css"]
+    return [f for f in variants if f.is_file() and not f.is_symlink()]
 
 
 def _fallbacks(path: Path) -> dict[str, str]:
@@ -215,11 +210,6 @@ def harden_css(text: str, fallbacks: dict[str, str]) -> str:
     lines = text.splitlines(keepends=True)
     return "".join(line if line.startswith("@define-color") else _NAMED_COLOR.sub(variable, line)
                    for line in lines)
-
-
-def _needs_hardening(path: Path) -> bool:
-    text = path.read_text(errors="ignore")
-    return harden_css(text, _fallbacks(path)) != text
 
 
 # WhiteSur «normal» pinta los fondos de las ventanas casi opacos (96 %, menús al 92 %) para que
@@ -262,39 +252,89 @@ def opaque_css(text: str) -> str:
 
 def _gtk_theme_css() -> list[Path]:
     themes = Path.home() / ".themes"
-    files = list(themes.glob("WhiteSur-*/gtk-4.0/*.css")) + list(themes.glob("WhiteSur-*/gtk-3.0/*.css"))
+    files = (f for version in ("gtk-3.0", "gtk-4.0") for name in ("gtk.css", "gtk-dark.css")
+             for f in themes.glob(f"WhiteSur-*/{version}/{name}"))
     return [f for f in files if f.is_file() and not f.is_symlink()]
 
 
-def _translucent(path: Path) -> bool:
-    text = path.read_text(errors="ignore")
-    return opaque_css(text) != text
+def _popup_styles(path: Path) -> str:
+    """Pinta la superficie del diálogo incluso si la app define --window-bg-color: transparent.
+
+    Un var() con respaldo sólo cubre una variable ausente. En GTK 4 acotamos también los
+    colores heredados por la cabecera, la lista de archivos y el menú al propio diálogo.
+    """
+    dark = path.stem.lower() == "gtk-dark" or path.parent.parent.name.startswith("WhiteSur-Dark")
+    bg, fg, view = ("#333333", "#dadada", "#242424") if dark else ("#f5f5f5", "#363636", "#ffffff")
+    if path.parent.name == "gtk-3.0":
+        return f"""
+/* Macify: GTK 3 dialogs and menus */
+window.dialog.background, messagedialog.background, filechooser {{
+  background-color: {bg};
+  color: {fg};
+}}
+menu, .background.popup > menu, .background.csd > menu, popover.background {{
+  background-color: {view};
+  color: {fg};
+}}
+"""
+    return f"""
+/* Macify: GTK 4 dialogs and popovers */
+window.dialog, window.filechooser, dialog.background, #NautilusFileChooser, .nautilus-file-chooser, filechooser, popover {{
+  --window-bg-color: {bg};
+  --window-fg-color: {fg};
+  --dialog-bg-color: {bg};
+  --dialog-fg-color: {fg};
+  --view-bg-color: {view};
+  --view-fg-color: {fg};
+  --headerbar-bg-color: {bg};
+  --headerbar-backdrop-color: {bg};
+  --headerbar-fg-color: {fg};
+  --sidebar-bg-color: {bg};
+  --sidebar-fg-color: {fg};
+  --popover-bg-color: {view};
+  --popover-fg-color: {fg};
+}}
+window.dialog.background, window.filechooser.background, dialog.background,
+#NautilusFileChooser.background, .nautilus-file-chooser.background, filechooser {{
+  background-color: {bg};
+  color: {fg};
+}}
+popover > arrow, popover > contents, popover.menu.background > contents {{
+  background-color: {view};
+  color: {fg};
+}}
+"""
+
+
+def _css_repairs():
+    config = _libadwaita_css()
+    for path in [*config, *_gtk_theme_css()]:
+        original = path.read_text()
+        text = original
+        if path.parent.name == "gtk-4.0":
+            text = _COLOR_MIX_WITHOUT_COMMA.sub(r"\1, ", text)
+        if path in config:
+            text = harden_css(text, _fallbacks(path))
+        text = opaque_css(text)
+        popup = _popup_styles(path)
+        if popup not in text:
+            text += popup
+        if original != text:
+            yield path, text
 
 
 def broken_css() -> list[Path]:
     """Archivos del tema con el error de color-mix de WhiteSur, colores sin respaldo o fondos
     que se transparentan."""
-    broken = [f for f in _css_files() if _COLOR_MIX_WITHOUT_COMMA.search(f.read_text(errors="ignore"))]
-    broken += [f for f in _libadwaita_css() if f not in broken and _needs_hardening(f)]
-    broken += [f for f in _libadwaita_css() + _gtk_theme_css() if f not in broken and _translucent(f)]
-    return broken
+    return [path for path, _text in _css_repairs()]
 
 
 def repair_css(log) -> int:
     fixed = 0
-    for path in broken_css():
-        text, count = _COLOR_MIX_WITHOUT_COMMA.subn(r"\1, ", path.read_text())
-        if path in _libadwaita_css():
-            hardened = harden_css(text, _fallbacks(path))
-            count += len(_NAMED_COLOR.findall(text)) - len(_NAMED_COLOR.findall(hardened))
-            text = hardened
-        solid = opaque_css(text)
-        if solid != text:
-            count += sum(a != b for a, b in zip(text.splitlines(), solid.splitlines()))
-            text = solid
+    for path, text in _css_repairs():
         # Se escribe sobre el mismo archivo: las copias de las snaps son enlaces duros a él.
         path.write_text(text)
-        fixed += count
+        fixed += 1
     if fixed:
         log(_("Theme: {count} style rules repaired").format(count=fixed))
     return fixed

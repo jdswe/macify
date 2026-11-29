@@ -3,6 +3,18 @@
 import GLib from 'gi://GLib';
 
 const SPANISH = {
+    // Widgets del reloj
+    'Focus timer': 'Concentración',
+    'Reset timer': 'Reiniciar temporizador',
+    'Focus session complete': 'Terminó la sesión de concentración',
+    'Time for a break.': 'Es hora de tomar un descanso.',
+    'Pause': 'Pausar',
+    'Start': 'Iniciar',
+    'Resume': 'Continuar',
+    'Tasks': 'Pendientes',
+    'Add a task…': 'Añadir una tarea…',
+    'Add task': 'Añadir tarea',
+    'Complete {task}': 'Completar {task}',
     // Vista previa del dock
     'Just Added': 'Recién añadidos',
     'Copied': 'Copiado',

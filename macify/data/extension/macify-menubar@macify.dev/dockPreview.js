@@ -13,6 +13,10 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {_} from './i18n.js';
 
+Gio._promisify(Gio.File.prototype, 'enumerate_children_async');
+Gio._promisify(Gio.FileEnumerator.prototype, 'next_files_async');
+Gio._promisify(Gio.FileEnumerator.prototype, 'close_async');
+
 const HOVER_DELAY_MS = 350;      // el puntero debe quedarse un momento sobre el icono
 const WATCH_MS = 200;            // mientras está abierto, se mira si el puntero sigue cerca
 const MARGIN = 14;               // tolerancia entre el icono y el panel
@@ -40,31 +44,44 @@ export function windowThumbnail(win) {
 // Capturas, grabaciones y descargas de los últimos minutos, de la más nueva a la más vieja.
 // Sólo para Archivos: al pasar por su icono justo después de capturar o descargar algo, está
 // ahí para abrirlo o copiarlo; pasado ese rato, el icono vuelve a ser sólo un icono.
-function freshFiles() {
+async function freshFiles(cancellable) {
     const pictures = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_PICTURES);
     const videos = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_VIDEOS);
     const downloads = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DOWNLOAD);
-    const dirs = [`${pictures}/Screenshots`, `${videos}/Screencasts`, downloads]
+    const dirs = [pictures && `${pictures}/Screenshots`, videos && `${videos}/Screencasts`, downloads]
         .filter(dir => dir && dir !== GLib.get_home_dir());
     const since = GLib.get_real_time() / 1e6 - FRESH_SECONDS;
     const found = [];
     for (const dir of new Set(dirs)) {
+        if (cancellable.is_cancelled())
+            break;
         let list;
         try {
-            list = Gio.File.new_for_path(dir).enumerate_children(
-                'standard::name,standard::type,standard::is-hidden,time::modified', Gio.FileQueryInfoFlags.NONE, null);
+            list = await Gio.File.new_for_path(dir).enumerate_children_async(
+                'standard::name,standard::display-name,standard::icon,standard::type,standard::is-hidden,time::modified',
+                Gio.FileQueryInfoFlags.NONE, GLib.PRIORITY_DEFAULT, cancellable);
+            while (!cancellable.is_cancelled()) {
+                const batch = await list.next_files_async(64, GLib.PRIORITY_DEFAULT, cancellable);
+                if (!batch.length)
+                    break;
+                for (const info of batch) {
+                    const time = info.get_modification_date_time()?.to_unix() ?? 0;
+                    if (time >= since && info.get_file_type() === Gio.FileType.REGULAR && !info.get_is_hidden() &&
+                        !PARTIAL.test(info.get_name()))
+                        found.push({time, file: list.get_child(info), info});
+                }
+                found.sort((a, b) => b.time - a.time);
+                found.splice(MAX_RECENTS);
+            }
         } catch (e) {
-            continue;                                 // la carpeta no existe
+            if (!cancellable.is_cancelled() && !e.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND))
+                console.warn(`Macify: dock recent files: ${e.message}`);
+        } finally {
+            if (list)
+                await list.close_async(GLib.PRIORITY_DEFAULT, null);
         }
-        for (let info = list.next_file(null); info; info = list.next_file(null)) {
-            const time = info.get_modification_date_time()?.to_unix() ?? 0;
-            if (time >= since && info.get_file_type() === Gio.FileType.REGULAR && !info.get_is_hidden() &&
-                !PARTIAL.test(info.get_name()))
-                found.push({time, file: list.get_child(info)});
-        }
-        list.close(null);
     }
-    return found.sort((a, b) => b.time - a.time).slice(0, MAX_RECENTS).map(f => f.file);
+    return found;
 }
 
 // La pantalla donde está un punto (el menú o el icono), no la principal: con dos pantallas
@@ -172,33 +189,58 @@ export class DockPreview {
         this._docks.add(dock);
         // El dock animado calcula por su cuenta qué icono está bajo el puntero (dock._hoveredIcon):
         // mientras el puntero está cerca del dock se le pregunta eso, sin escuchar cada movimiento.
-        dock.dash.connectObject('enter-event', () => {
+        // El actor padre permanece aunque Dash2Dock reconstruya el dash tras cambiar los iconos.
+        dock.connectObject('enter-event', () => {
             this._poll(dock);
             return Clutter.EVENT_PROPAGATE;
         }, this);
-        dock.connectObject('destroy', () => {
-            this._docks.delete(dock);
+        dock._macifyKeepOpen = () => this._popupDock === dock && Boolean(this._popup) && this._pointerIn(this._popup);
+    }
+
+    detach(dock) {
+        if (!this._docks.delete(dock))
+            return;
+        dock.disconnectObject(this);
+        delete dock._macifyKeepOpen;
+        if (this._pollDock === dock)
+            this._stopPolling();
+        if (this._popupDock === dock)
             this._close();
-        }, this);
-        dock._macifyKeepOpen = () => Boolean(this._popup) && this._pointerIn(this._popup);
+    }
+
+    _stopPolling() {
+        if (this._pollId)
+            GLib.source_remove(this._pollId);
+        this._pollId = 0;
+        this._pollDock = null;
+        this._cancelHover();
+    }
+
+    _cancelHover() {
+        if (this._timer)
+            GLib.source_remove(this._timer);
+        this._timer = 0;
+        this._scan?.cancel();
+        this._scan = null;
+        this._candidate = null;
     }
 
     _poll(dock) {
-        if (this._pollId)
+        if (this._pollDock === dock)
             return;
+        this._stopPolling();
+        this._pollDock = dock;
         this._pollId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 200, () => {
             if (dock._macifyDestroyed || !dock.dash || !this._pointerIn(dock.dash, 40)) {
                 this._pollId = 0;
-                if (!this._popup && this._timer) {
-                    GLib.source_remove(this._timer);
-                    this._timer = 0;
-                }
-                this._candidate = null;
+                this._stopPolling();
                 return GLib.SOURCE_REMOVE;
             }
             const found = this._appOf(this._iconUnderPointer(dock));
             if (found)
                 this._hover(found);
+            else
+                this._cancelHover();
             return GLib.SOURCE_CONTINUE;
         });
     }
@@ -222,22 +264,31 @@ export class DockPreview {
     }
 
     _hover(found) {
-        if (found.app === this._candidate?.app)
+        if (found.icon === this._candidate?.icon)
             return;
+        this._cancelHover();
         this._candidate = found;
-        if (this._timer)
-            GLib.source_remove(this._timer);
         this._timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, HOVER_DELAY_MS, () => {
             this._timer = 0;
-            this._open(found);
+            this._open(found).catch(e => console.warn(`Macify: dock preview: ${e.message}`));
             return GLib.SOURCE_REMOVE;
         });
     }
 
-    _open({app, icon}) {
+    async _open({app, icon}) {
         this._close(false);
+        let recents = [];
+        if (isFiles(app)) {
+            const scan = new Gio.Cancellable();
+            this._scan = scan;
+            recents = await freshFiles(scan);
+            if (scan.is_cancelled())
+                return;
+            this._scan = null;
+        }
+        if (!icon.get_stage())
+            return;
         const windows = (app.get_windows() ?? []).filter(w => !w.skip_taskbar);
-        const recents = isFiles(app) ? freshFiles() : [];
         if (windows.length < 2 && recents.length === 0)
             return;
         const box = new St.BoxLayout({style_class: 'macify-dockpop', vertical: true, reactive: true});
@@ -254,6 +305,7 @@ export class DockPreview {
             Math.round(Math.max(monitor.x + 8, Math.min(x + iconWidth / 2 - width / 2, monitor.x + monitor.width - width - 8))),
             Math.round(Math.max(monitor.y + 34, y - height - 6)));
         this._popup = box;
+        this._popupDock = this._pollDock;
         this._icon = icon;
         this._watch = GLib.timeout_add(GLib.PRIORITY_DEFAULT, WATCH_MS, () => {
             if (this._pointerIn(this._popup) || this._pointerIn(this._icon, true))
@@ -284,10 +336,9 @@ export class DockPreview {
     _recents(files) {
         const column = new St.BoxLayout({vertical: true, style_class: 'macify-dockpop-recents'});
         column.add_child(new St.Label({text: _('Just Added'), style_class: 'macify-dockpop-heading'}));
-        for (const file of files) {
+        for (const {file, info} of files) {
             const row = new St.BoxLayout({style_class: 'macify-dockpop-file'});
             const open = new St.Button({style_class: 'macify-dockpop-open', x_expand: true, x_align: Clutter.ActorAlign.FILL});
-            const info = file.query_info('standard::display-name,standard::icon', Gio.FileQueryInfoFlags.NONE, null);
             const line = new St.BoxLayout({x_expand: true, x_align: Clutter.ActorAlign.START});
             line.add_child(new St.Icon({gicon: info.get_icon(), icon_size: 18}));
             line.add_child(new St.Label({text: info.get_display_name(), y_align: Clutter.ActorAlign.CENTER}));
@@ -325,26 +376,21 @@ export class DockPreview {
         this._watch = 0;
         this._popup?.destroy();
         this._popup = null;
+        this._popupDock = null;
         this._icon = null;
-        if (forget) {
-            if (this._timer)
-                GLib.source_remove(this._timer);
-            this._timer = 0;
-            this._candidate = null;
+        if (forget)
+            this._cancelHover();
+        else {
+            this._scan?.cancel();
+            this._scan = null;
         }
     }
 
     destroy() {
         this._menus.destroy();
-        if (this._pollId)
-            GLib.source_remove(this._pollId);
-        this._pollId = 0;
+        this._stopPolling();
         this._close();
-        for (const dock of this._docks) {
-            dock.dash?.disconnectObject(this);
-            dock.disconnectObject(this);
-            delete dock._macifyKeepOpen;
-        }
-        this._docks.clear();
+        for (const dock of this._docks)
+            this.detach(dock);
     }
 }
