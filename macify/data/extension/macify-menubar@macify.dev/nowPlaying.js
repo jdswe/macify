@@ -4,6 +4,7 @@
 
 import Clutter from 'gi://Clutter';
 import GLib from 'gi://GLib';
+import Gio from 'gi://Gio';
 import Pango from 'gi://Pango';
 import Shell from 'gi://Shell';
 import St from 'gi://St';
@@ -12,7 +13,7 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import * as Slider from 'resource:///org/gnome/shell/ui/slider.js';
 
 import {_} from './i18n.js';
-import {AppVolume} from './systemVolume.js';
+import {StreamVolumes} from './streamVolumes.js';
 
 const VERTICAL = Clutter.Orientation.VERTICAL;
 
@@ -42,7 +43,7 @@ function iconButton(icon, name, action) {
 }
 
 export class NowPlaying {
-    constructor(menu, volume, onSelect) {
+    constructor(menu, volume, onSelect, players = () => []) {
         this._menu = menu;
         this._volume = volume;
         this._onSelect = onSelect;
@@ -87,24 +88,13 @@ export class NowPlaying {
         this._play.add_style_class_name('macify-np-play');
         [this._previous, this._play, this._next].forEach(b => controls.add_child(b));
 
-        // Volumen sólo de esta app (Spotify, el navegador con YouTube...), sin tocar el general.
-        this._appVolume = new AppVolume();
-        this._appVolumeRow = new St.BoxLayout({style_class: 'macify-np-volume macify-np-app-volume'});
-        this._appVolumeIcon = new St.Icon({icon_name: 'audio-x-generic-symbolic', icon_size: 16,
-            style_class: 'macify-np-app-icon'});
-        this._appVolumeSlider = new Slider.Slider(0);
-        this._appVolumeSlider.add_style_class_name('macify-slider');
-        this._appVolumeSlider.add_style_class_name('macify-np-app-slider');
-        this._appVolumeSlider.accessible_name = _('App volume');
-        this._appVolumeSlider.connect('notify::value', () => {
-            if (!this._syncing)
-                this._appVolume.setLevel(this._player, this._appVolumeSlider.value);
-        });
-        this._appVolumeLabel = new St.Label({text: _('App'), style_class: 'macify-np-volume-label',
-            y_align: Clutter.ActorAlign.CENTER});
-        this._appVolumeRow.add_child(this._appVolumeIcon);
-        this._appVolumeRow.add_child(this._appVolumeSlider);
-        this._appVolumeRow.add_child(this._appVolumeLabel);
+        // Una barra por cada fuente que suena (cada pestaña, Spotify, un curso...), cada una
+        // con su propio volumen, sin tocar el general.
+        this._streamVolumes = new StreamVolumes(players);
+        this._streamRows = new Map();
+        this._streamsBox = new St.BoxLayout({orientation: VERTICAL, style_class: 'macify-np-streams', x_expand: true});
+        this._streamVolumes.connectObject('changed', () => this._syncStreams(),
+            'level-changed', (_s, id) => this._syncStreamLevel(id), this);
 
         this._volumeRow = new St.BoxLayout({style_class: 'macify-np-volume'});
         this._volumeSlider = new Slider.Slider(0);
@@ -118,7 +108,7 @@ export class NowPlaying {
         this._volumeRow.add_child(new St.Label({text: _('System'), style_class: 'macify-np-volume-label',
             y_align: Clutter.ActorAlign.CENTER}));
 
-        [this._sources, header, this._progress, times, controls, this._appVolumeRow, this._volumeRow].forEach(w => box.add_child(w));
+        [this._sources, header, this._progress, times, controls, this._streamsBox, this._volumeRow].forEach(w => box.add_child(w));
         item.add_child(box);
         menu.addMenuItem(item);
         this.item = item;
@@ -147,27 +137,79 @@ export class NowPlaying {
         this._next.opacity = player.canNext ? 255 : 90;
         this._progress.reactive = player.canSeek;
         this._volumeRow.visible = this._volume.available;
-        this._syncAppVolume();
+        this._streamVolumes.refreshTitles();
+        this._syncStreams();
     }
 
-    _syncAppVolume() {
-        const player = this._player;
-        const found = this._appVolume.available(player);
-        this._appVolumeRow.visible = found;
-        if (!found)
-            return;
+    _appIcon(source) {
         const system = Shell.AppSystem.get_default();
-        const name = player.appName ?? '';
-        const app = system.lookup_desktop_wmclass(name) ?? system.lookup_startup_wmclass(name) ??
-            system.lookup_heuristic_basename?.(`${name.toLowerCase()}.desktop`) ?? null;
-        this._appVolumeIcon.gicon = app?.get_icon() ?? null;
-        if (!app)
-            this._appVolumeIcon.icon_name = 'audio-x-generic-symbolic';
-        this._appVolumeLabel.text = player.appName || _('App');
-        const syncing = this._syncing;
-        this._syncing = true;
-        this._appVolumeSlider.value = this._appVolume.level(player);
-        this._syncing = syncing;
+        for (const name of [source.appId, source.icon, source.app].filter(Boolean)) {
+            const app = system.lookup_app(`${name}.desktop`) ?? system.lookup_desktop_wmclass(name) ??
+                system.lookup_startup_wmclass(name) ?? system.lookup_heuristic_basename?.(`${name.toLowerCase()}.desktop`);
+            if (app)
+                return app.get_icon();
+        }
+        return source.icon ? new Gio.ThemedIcon({name: source.icon}) : null;
+    }
+
+    _streamRow(source) {
+        const box = new St.BoxLayout({style_class: 'macify-np-volume macify-np-stream'});
+        const row = {box, id: source.id, syncing: false};
+        const icon = new St.Icon({icon_size: 16, style_class: 'macify-np-app-icon',
+            fallback_icon_name: 'audio-x-generic-symbolic', y_align: Clutter.ActorAlign.END});
+        const column = new St.BoxLayout({orientation: VERTICAL, x_expand: true});
+        const name = label('macify-np-stream-name');
+        const slider = new Slider.Slider(0);
+        slider.add_style_class_name('macify-slider');
+        slider.add_style_class_name('macify-np-app-slider');
+        slider.connect('notify::value', () => {
+            if (!row.syncing)
+                this._streamVolumes.setLevel(row.id, slider.value);
+        });
+        column.add_child(name);
+        column.add_child(slider);
+        box.add_child(icon);
+        box.add_child(column);
+        Object.assign(row, {icon, label: name, slider});
+        return row;
+    }
+
+    // Las barras siguen a las fuentes que suenan: aparecen y se van con ellas.
+    _syncStreams() {
+        const sources = this._streamVolumes.streams;
+        const ids = new Set(sources.map(s => s.id));
+        for (const [id, row] of this._streamRows) {
+            if (!ids.has(id)) {
+                row.box.destroy();
+                this._streamRows.delete(id);
+            }
+        }
+        for (const source of sources) {
+            let row = this._streamRows.get(source.id);
+            if (!row) {
+                row = this._streamRow(source);
+                this._streamRows.set(source.id, row);
+                this._streamsBox.add_child(row.box);
+            }
+            const gicon = this._appIcon(source);
+            if (gicon)
+                row.icon.gicon = gicon;
+            else
+                row.icon.icon_name = 'audio-x-generic-symbolic';
+            row.label.text = source.title ? `${source.title} · ${source.app}` : source.app || _('App');
+            row.slider.accessible_name = row.label.text;
+            this._syncStreamLevel(source.id);
+        }
+        this._streamsBox.visible = this._streamRows.size > 0;
+    }
+
+    _syncStreamLevel(id) {
+        const row = this._streamRows.get(id);
+        if (!row || row.slider._grab)
+            return;
+        row.syncing = true;
+        row.slider.value = this._streamVolumes.level(id);
+        row.syncing = false;
     }
 
     _showSources(active, players) {
@@ -215,8 +257,7 @@ export class NowPlaying {
 
     _startTicking() {
         this._syncVolume();
-        if (this._player)
-            this._syncAppVolume();
+        this._syncStreams();
         this._tick();
         this._tickId ??= GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 1, () => {
             this._tick();
@@ -232,5 +273,7 @@ export class NowPlaying {
 
     destroy() {
         this._stopTicking();
+        this._streamVolumes.disconnectObject(this);
+        this._streamVolumes.destroy();
     }
 }

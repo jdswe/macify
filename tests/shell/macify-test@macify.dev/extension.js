@@ -468,31 +468,59 @@ async function testDictadoIsland(macify) {
     check('island goes back when Dictado leaves', !live._dictado.busy);
 }
 
-// Volumen de una sola app: baja su flujo de audio y deja el general como estaba.
+// Volumen de cada fuente: dos pestañas de la misma app tienen barras independientes, y la que
+// vuelve a sonar recupera el volumen que se le puso.
 async function testAppVolume() {
     const path = Main.extensionManager.lookup('macify-menubar@macify.dev').path;
-    const {AppVolume} = await import(`file://${path}/systemVolume.js`);
+    const {StreamVolumes} = await import(`file://${path}/streamVolumes.js`);
     const Volume = await import('resource:///org/gnome/shell/ui/status/volume.js');
     const control = Volume.getMixerControl();
-    // Un flujo silencioso con nombre de app, como el de un reproductor.
-    const silence = Gio.Subprocess.new(['pw-cat', '--playback', '--raw', '--format', 's16', '--rate', '48000',
-        '--channels', '2', '-P', '{ application.name = Macifytunes media.name = music }', '/dev/zero'], Gio.SubprocessFlags.NONE);
-    const volume = new AppVolume();
-    // pw-cat se anuncia a PipeWire con su propio nombre, como haría un reproductor.
-    const player = {busName: 'org.mpris.MediaPlayer2.pwcat', appName: 'pw-cat'};
-    await until(() => volume.available(player), 8000);
+    // Lo que el navegador anuncia por MPRIS: el título de la pestaña que empezó a sonar.
+    const player = {busName: 'org.mpris.MediaPlayer2.pwcat', appName: 'pw-cat', title: 'Song A'};
+    const volumes = new StreamVolumes(() => [player]);
+    const play = () => Gio.Subprocess.new(['pw-cat', '--playback', '--raw', '--format', 's16', '--rate', '48000',
+        '--channels', '2', '-P', '{ media.name = Playback }', '/dev/zero'], Gio.SubprocessFlags.NONE);
+    const mine = () => volumes.streams.filter(s => s.app === 'pw-cat');
+    const byTitle = title => mine().find(s => s.title === title);
     const sink = control.get_default_sink();
     const before = sink?.volume;
-    const streamBefore = volume.level(player);
-    volume.setLevel(player, 0.3);
-    await sleep(600);
-    check('app volume finds the player\'s audio stream', volume.available(player),
-        control.get_sink_inputs().map(s => `${s.get_name()}|${s.get_application_id()}|${s.get_icon_name()}`).join(', '));
-    check('app volume lowers only that app', Math.abs(volume.level(player) - 0.3) < 0.02 && sink?.volume === before,
-        `app ${volume.level(player).toFixed(2)} (was ${streamBefore.toFixed(2)}), system ${before} -> ${sink?.volume}`);
-    check('other players are not matched', !volume.available({busName: 'org.mpris.MediaPlayer2.spotify', appName: 'Spotify'}) ||
-        !volume._streams({busName: 'org.mpris.MediaPlayer2.spotify', appName: 'Spotify'}).some(s => s.get_name() === 'pw-cat'));
-    silence.force_exit();
+    let tabA = play();
+    let tabB = null;
+    try {
+        await until(() => byTitle('Song A'), 8000);
+        await sleep(700);
+        player.title = 'Song B';
+        tabB = play();
+        await until(() => byTitle('Song B'), 8000);
+        await sleep(700);
+        check('each source has its own bar', mine().length === 2 && byTitle('Song A') && byTitle('Song B'),
+            mine().map(s => `${s.app}|${s.title}`).join(', '));
+        volumes.setLevel(byTitle('Song A').id, 0.3);
+        await sleep(600);
+        const a = volumes.level(byTitle('Song A').id);
+        const b = volumes.level(byTitle('Song B').id);
+        check('a bar changes only its own source', Math.abs(a - 0.3) < 0.02 && b > 0.9 && sink?.volume === before,
+            `A ${a.toFixed(2)}, B ${b.toFixed(2)}, system ${before} -> ${sink?.volume}`);
+        // La pestaña A se pausa (su flujo se cierra) y vuelve: recupera el 30 %, no el de B.
+        volumes.setLevel(byTitle('Song B').id, 0.8);
+        tabA.force_exit();
+        await until(() => !byTitle('Song A'), 5000);
+        player.title = 'Song A';
+        tabA = play();
+        await until(() => byTitle('Song A'), 8000);
+        await sleep(900);
+        const back = volumes.level(byTitle('Song A').id);
+        check('a source that plays again keeps its volume', Math.abs(back - 0.3) < 0.02, back.toFixed(2));
+        const file = GLib.build_filenamev([GLib.get_user_config_dir(), 'macify', 'volumes.json']);
+        await sleep(1000);
+        check('chosen volumes are saved', GLib.file_test(file, GLib.FileTest.EXISTS));
+    } catch (e) {
+        check('per-source volume test', false, e.message);
+    } finally {
+        tabA?.force_exit();
+        tabB?.force_exit();
+        volumes.destroy();
+    }
     await sleep(300);
 }
 

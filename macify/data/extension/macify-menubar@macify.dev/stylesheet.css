@@ -111,7 +111,8 @@
 .macify-np-button:active { background-color: rgba(128, 128, 128, 0.30); }
 .macify-np-play StIcon { icon-size: 26px; }
 .macify-np-volume { spacing: 8px; }
-.macify-np-app-volume { padding-bottom: 6px; }
+.macify-np-streams { spacing: 8px; padding-bottom: 6px; }
+.macify-np-stream-name { font-size: 11px; color: rgba(128, 128, 128, 0.9); padding-left: 2px; }
 .macify-np-volume-label { font-size: 11px; color: rgba(128, 128, 128, 0.9); max-width: 76px; min-width: 44px; }
 /* Todos los deslizadores (música, volumen, micrófono) gruesos, como el de Sonido. */
 .macify-slider,

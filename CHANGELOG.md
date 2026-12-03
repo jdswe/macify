@@ -1,5 +1,10 @@
 # Macify release notes
 
+## 0.25.0
+
+- **A volume bar for every sound.** Now Playing in the island shows one bar for each thing that is playing: every browser tab, Spotify, VLC, a game, a course. Each bar shows the app's icon and what is playing, and changes only that sound. Before, a single bar moved every tab of the browser at once.
+- **The volume you choose stays.** When a tab pauses and plays again, or the page reloads, it gets back the volume you gave it, not the one of another tab. A new tab that starts while another one plays starts at full volume instead of copying the other tab's. Spotify and other apps keep their volume when the song changes or the app is reopened. The levels are saved in `~/.config/macify/volumes.json`.
+
 ## 0.24.1
 
 - Fixed: the menu bar no longer shakes when more icons appear on the right (for example the screen-sharing and recording icons while you stream or record with OBS). The island's title kept hiding and coming back on every frame, so the icons on both sides jumped from side to side. Now the title just gets shorter, or hides and stays hidden, until there is room again.

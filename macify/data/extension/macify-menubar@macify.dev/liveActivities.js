@@ -87,7 +87,8 @@ export class LiveActivities {
 
         this._button = new LiveButton();
         this._button.visible = false;
-        this._nowPlaying = new NowPlaying(this._button.menu, this._volume, player => this._players.select(player));
+        this._nowPlaying = new NowPlaying(this._button.menu, this._volume, player => this._players.select(player),
+            () => this._players.visible);
         this._button.connect('scroll-event', (_a, event) => this._onScroll(event));
         Main.panel.addToStatusArea('macify-live', this._button, 0, 'center');
         // Si cambia lo que hay a los lados (otra app, más iconos), el título se reajusta.

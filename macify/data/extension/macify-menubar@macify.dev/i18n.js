@@ -11,7 +11,6 @@ const SPANISH = {
     'Image': 'Imagen',
     '1 item': '1 elemento',
     'Close': 'Cerrar',
-    'App volume': 'Volumen de la app',
     'App': 'App',
     'System': 'Sistema',
     'Listening…': 'Escuchando…',
