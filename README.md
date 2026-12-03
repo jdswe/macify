@@ -1,3 +1,6 @@
+> [!IMPORTANT]
+> **Macify has moved to [MacifyOS/macify](https://github.com/MacifyOS/macify).** This repository is archived and read-only. New versions, issues and the website (<https://macifyos.github.io/macify/>) are there.
+
 <p align="center">
   <img src="docs/icon.svg" width="112" alt="Macify">
 </p>
